@@ -11,6 +11,8 @@ import (
 func main() {
 	e := echo.New()
 	ex := NewExchange()
+
+	e.GET("/book/:market", ex.handleGetMarket)
 	e.POST("/order", ex.handlePlaceOrder)
 	e.Start(":3000")
 
@@ -37,6 +39,63 @@ func NewExchange() *Exchange {
 	}
 }
 
+type Order struct {
+	ID        int64
+	Price     float64
+	Size      float64
+	Bid       bool
+	Timestamp int64
+}
+
+type OrderBookData struct {
+	TotalBidVolume float64
+	TotalAskVolume float64
+	Asks           []*Order
+	Bids           []*Order
+}
+
+func (e *Exchange) cancelOrder(ec echo.Context) error {
+	return nil
+}
+func (e *Exchange) handleGetMarket(c echo.Context) error {
+	market := Market(c.Param("market"))
+	ob, ok := e.orderbooks[market]
+	if !ok {
+		return c.JSON(http.StatusBadRequest, map[string]any{"msg": "market not found"})
+	}
+	orderbookData := OrderBookData{
+		TotalBidVolume: ob.BidTotalVolume(),
+		TotalAskVolume: ob.AskTotalVolume(),
+		Asks:           []*Order{},
+		Bids:           []*Order{},
+	}
+	for _, limit := range ob.Asks() {
+		for _, order := range limit.Orders {
+			o := Order{
+				ID:        order.ID,
+				Price:     limit.Price,
+				Size:      order.Size,
+				Bid:       order.Bid,
+				Timestamp: order.Timestamp,
+			}
+			orderbookData.Asks = append(orderbookData.Asks, &o)
+		}
+	}
+	for _, limit := range ob.Bids() {
+		for _, order := range limit.Orders {
+			o := Order{
+				Price:     limit.Price,
+				Size:      order.Size,
+				Bid:       order.Bid,
+				Timestamp: order.Timestamp,
+			}
+			orderbookData.Bids = append(orderbookData.Bids, &o)
+		}
+	}
+
+	return c.JSON(http.StatusOK, orderbookData)
+}
+
 type Exchange struct {
 	orderbooks map[Market]*orderbook.Orderbook
 }
@@ -49,17 +108,25 @@ type PlaceOrderRequest struct {
 	Market Market
 }
 
-func (ex *Exchange) handlePlaceOrder(c echo.Context) error {
+func (e *Exchange) handlePlaceOrder(c echo.Context) error {
 	var placeOrderData PlaceOrderRequest
 	if err := json.NewDecoder(c.Request().Body).Decode(&placeOrderData); err != nil {
 		return err
 	}
 	market := Market(placeOrderData.Market)
 
-	ob := ex.orderbooks[market]
+	ob := e.orderbooks[market]
 
 	order := orderbook.NewOrder(placeOrderData.Bid, placeOrderData.Size)
-	ob.PlaceLimitOrder(placeOrderData.Price, order)
 
-	return c.JSON(http.StatusOK, map[string]any{"msg": "Order Placed"})
+	if placeOrderData.Type == LimitOrder {
+		ob.PlaceLimitOrder(placeOrderData.Price, order)
+		return c.JSON(http.StatusOK, map[string]any{"msg": "Limit Order Placed"})
+	}
+	if placeOrderData.Type == MarketOrder {
+		matches := ob.PlaceMarketOrder(order)
+		return c.JSON(http.StatusOK, map[string]any{"matches": len(matches)})
+	}
+
+	return c.JSON(http.StatusBadRequest, map[string]any{"msg": "Bad Request"})
 }
