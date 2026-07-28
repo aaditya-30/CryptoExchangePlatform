@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"strconv"
 
 	"github.com/aaditya_30/Crypto-Exchange/orderbook"
 	"github.com/labstack/echo/v4"
@@ -10,12 +12,21 @@ import (
 
 func main() {
 	e := echo.New()
+
+	e.HTTPErrorHandler = httpErrorHandler
+
 	ex := NewExchange()
 
 	e.GET("/book/:market", ex.handleGetMarket)
 	e.POST("/order", ex.handlePlaceOrder)
+	e.DELETE("/order/:id", ex.cancelOrder)
+
 	e.Start(":3000")
 
+}
+
+func httpErrorHandler(err error, c echo.Context) {
+	fmt.Println(err)
 }
 
 type OrderType string
@@ -54,14 +65,28 @@ type OrderBookData struct {
 	Bids           []*Order
 }
 
-func (e *Exchange) cancelOrder(ec echo.Context) error {
-	return nil
+type CancelOrderRequest struct {
+	Bid bool
+	ID  int64
 }
+
+func (e *Exchange) cancelOrder(c echo.Context) error {
+	idString := c.Param("id")
+	id, _ := strconv.Atoi(idString)
+
+	ob := e.orderbooks[MarketETH]
+	order := ob.Orders[int64(id)]
+	//limit.DeleteOrder(order)
+	//return nil
+	ob.CancelOrder(order)
+	return c.JSON(http.StatusOK, map[string]any{"message": "order canceled"})
+}
+
 func (e *Exchange) handleGetMarket(c echo.Context) error {
 	market := Market(c.Param("market"))
 	ob, ok := e.orderbooks[market]
 	if !ok {
-		return c.JSON(http.StatusBadRequest, map[string]any{"msg": "market not found"})
+		return c.JSON(http.StatusBadRequest, map[string]any{"message": "market not found"})
 	}
 	orderbookData := OrderBookData{
 		TotalBidVolume: ob.BidTotalVolume(),
@@ -84,6 +109,7 @@ func (e *Exchange) handleGetMarket(c echo.Context) error {
 	for _, limit := range ob.Bids() {
 		for _, order := range limit.Orders {
 			o := Order{
+				ID:        order.ID,
 				Price:     limit.Price,
 				Size:      order.Size,
 				Bid:       order.Bid,
@@ -107,6 +133,11 @@ type PlaceOrderRequest struct {
 	Price  float64
 	Market Market
 }
+type MatchedOrders struct {
+	Price float64
+	Size  float64
+	ID    int64
+}
 
 func (e *Exchange) handlePlaceOrder(c echo.Context) error {
 	var placeOrderData PlaceOrderRequest
@@ -121,12 +152,37 @@ func (e *Exchange) handlePlaceOrder(c echo.Context) error {
 
 	if placeOrderData.Type == LimitOrder {
 		ob.PlaceLimitOrder(placeOrderData.Price, order)
-		return c.JSON(http.StatusOK, map[string]any{"msg": "Limit Order Placed"})
-	}
-	if placeOrderData.Type == MarketOrder {
-		matches := ob.PlaceMarketOrder(order)
-		return c.JSON(http.StatusOK, map[string]any{"matches": len(matches)})
+		return c.JSON(http.StatusOK, map[string]any{"message": "Limit Order Placed"})
 	}
 
-	return c.JSON(http.StatusBadRequest, map[string]any{"msg": "Bad Request"})
+	//var(
+	//	bid *orderbook.Order
+	//	ask *orderbook.Order
+	//
+	//)
+
+	if placeOrderData.Type == MarketOrder {
+		matches := ob.PlaceMarketOrder(order)
+		matchedOrders := make([]*MatchedOrders, len(matches))
+
+		isBid := false
+		if order.Bid {
+			isBid = true
+		}
+
+		for i := range matchedOrders {
+			id := matches[i].Bid.ID
+			if isBid {
+				id = matches[i].Ask.ID
+			}
+			matchedOrders[i] = &MatchedOrders{
+				ID:    id,
+				Size:  matches[i].SizeFilled,
+				Price: matches[i].Price,
+			}
+		}
+		return c.JSON(http.StatusOK, map[string]any{"matches": matchedOrders})
+	}
+
+	return c.JSON(http.StatusBadRequest, map[string]any{"message": "Bad Request"})
 }
